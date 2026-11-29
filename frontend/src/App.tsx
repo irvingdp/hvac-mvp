@@ -8,6 +8,15 @@ import type { Snapshot } from "./types";
 const REPO = "https://github.com/irvingdp/hvac-mvp";
 const SLIDES = "https://irvingdp.github.io/hvac-mvp/";
 
+const TOTAL_CONTAINERS = 16; // docker compose 常駐的容器數（migrate 跑完就結束，不算）
+
+/** 正在跑的容器數：Prometheus 抓得到的 13 個，加上 Kafka、Mosquitto、TimescaleDB 各自的健康狀態 */
+function runningContainers(snap: Snapshot | null): number | null {
+  if (!snap?.flow) return null;
+  const scraped = Object.values(snap.flow.up ?? {}).filter((v) => v === 1).length;
+  return scraped + (snap.kafka?.ok ? 1 : 0) + (snap.flow.mosquitto?.uptime_s != null ? 1 : 0) + (snap.pg_started_at ? 1 : 0);
+}
+
 function useHash() {
   const [hash, setHash] = useState(window.location.hash);
   useEffect(() => {
@@ -27,7 +36,20 @@ export function App() {
     <>
       <header className="topbar">
         <a className="brand" onClick={() => navigate("#/")}>
-          <b>hvac-mvp</b>
+          {(() => {
+            // 綠：16 個都在跑；黃：有容器停了；紅：連不上 api
+            const n = runningContainers(snap);
+            const health = !connected || n == null ? "down" : n >= TOTAL_CONTAINERS ? "ok" : "degraded";
+            const tip = health === "ok" ? "全部容器運行中" : health === "degraded" ? "有容器沒在跑" : "連不上後端";
+            return <span className={`live ${health}`} title={tip}><i />LIVE</span>;
+          })()}
+          <b>多案場空調 IoT 平台</b>
+          <span className="stack">
+            {(() => {
+              const n = runningContainers(snap);
+              return n == null ? `${TOTAL_CONTAINERS} 個容器` : `${n}/${TOTAL_CONTAINERS} 個容器運行中`;
+            })()} · Kafka · TimescaleDB · MQTT
+          </span>
         </a>
         <div className="spacer" />
         <a href={SLIDES} target="_blank" rel="noreferrer" style={{ color: "var(--text-secondary)", fontSize: 13 }}>slide</a>

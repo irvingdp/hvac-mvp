@@ -36,8 +36,16 @@ code, pre, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums;
   border-bottom: 1px solid var(--border);
 }
 .brand { display: flex; align-items: baseline; gap: 10px; cursor: pointer; text-decoration: none; }
-.brand b { font-size: 15px; letter-spacing: 0.02em; }
-.brand span { color: var(--text-secondary); font-size: 13px; }
+.brand { align-items: center; }
+.brand b { font-size: 16px; letter-spacing: 0.02em; }
+.brand .stack { color: var(--text-secondary); font-size: 13px; font-family: var(--mono); }
+.brand .live { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }
+.brand .live i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: live-pulse 1.6s ease-in-out infinite; }
+.brand .live.ok { color: #3ddc5a; border-color: rgba(10, 172, 35, 0.55); }
+.brand .live.degraded { color: var(--warning); border-color: rgba(251, 179, 21, 0.55); }
+.brand .live.down { color: #ff6b6b; border-color: rgba(220, 60, 61, 0.55); }
+@keyframes live-pulse { 50% { opacity: 0.25; } }
 .topbar .spacer { flex: 1; }
 .topbar select, .select {
   background: var(--surface-2); color: var(--text-primary); border: 1px solid var(--border);
