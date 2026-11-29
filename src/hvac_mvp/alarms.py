@@ -16,6 +16,28 @@ COMM_LOSS = "comm_loss"
 COMM_LOSS_POINT = "-"
 
 
+class CommLossHold:
+    """平台剛恢復時，先暫停觸發通訊中斷。
+
+    scheduler 剛啟動、電腦剛睡醒（兩次檢查間隔遠大於預期）、或平台停擺剛結束時，
+    各服務恢復的速度不一樣：部分設備的最後上報時間還沒更新，會被誤判成通訊中斷。
+    暫停 hold_s 秒（一個判定門檻），讓每台設備都有機會先回報一次；這段時間只解除、不觸發。
+    時間用牆上時鐘（秒），睡眠期間它會繼續走，所以醒來後看得出間隔。
+    """
+
+    def __init__(self, hold_s: float, gap_s: float, now: float):
+        self.hold_s, self.gap_s = hold_s, gap_s
+        self.until = now + hold_s
+        self.last = now
+        self.was_outage = False
+
+    def may_raise(self, now: float, platform_outage: bool) -> bool:
+        if now - self.last > self.gap_s or (self.was_outage and not platform_outage):
+            self.until = max(self.until, now + self.hold_s)
+        self.last, self.was_outage = now, platform_outage
+        return not platform_outage and now >= self.until
+
+
 @dataclass(frozen=True)
 class AlarmEvent:
     action: str  # "raise" | "clear"

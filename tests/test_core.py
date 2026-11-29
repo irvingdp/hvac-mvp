@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from hvac_mvp.alarms import HIGH, ThresholdEvaluator
+from hvac_mvp.alarms import HIGH, CommLossHold, ThresholdEvaluator
 from hvac_mvp.config import load_sites
 from hvac_mvp.normalize import parse
 from hvac_mvp.points import from_canonical, to_canonical
@@ -148,3 +148,36 @@ def test_restored_alarm_is_not_raised_again():
 def test_per_site_thresholds_differ():
     assert run(ThresholdEvaluator(HOTEL), [9.5]) == []
     assert run(ThresholdEvaluator(FAB), [9.5], mac="0012CF222222") == [("raise", HIGH)]
+
+
+# ---- 通訊中斷：平台剛恢復時暫停觸發 ---------------------------------------------------
+def _tick(hold, start, end, outage=False):
+    """像 scheduler 一樣每 10 秒檢查一次，回傳最後一次能不能觸發。"""
+    t, ok = start, None
+    while t <= end:
+        ok = hold.may_raise(t, platform_outage=outage)
+        t += 10
+    return ok
+
+
+def test_comm_loss_held_after_scheduler_start():
+    hold = CommLossHold(hold_s=60, gap_s=30, now=1000)
+    assert not _tick(hold, 1010, 1050)
+    assert _tick(hold, 1060, 1060)
+
+
+def test_comm_loss_held_after_clock_jump():
+    """筆電睡眠：兩次檢查之間隔了很久，醒來後先暫停觸發。"""
+    hold = CommLossHold(hold_s=60, gap_s=30, now=0)
+    assert _tick(hold, 10, 100)
+    assert not hold.may_raise(3700, platform_outage=False)  # 睡了一小時
+    assert not _tick(hold, 3710, 3750)
+    assert _tick(hold, 3760, 3760)
+
+
+def test_comm_loss_held_after_platform_outage_ends():
+    hold = CommLossHold(hold_s=60, gap_s=30, now=0)
+    assert _tick(hold, 10, 100)
+    assert not _tick(hold, 110, 200, outage=True)
+    assert not _tick(hold, 210, 260)  # 沒上報的已降到一半以下，仍在暫停期
+    assert _tick(hold, 270, 270)

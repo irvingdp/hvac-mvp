@@ -7,7 +7,7 @@ import time
 from prometheus_client import Counter, Gauge
 
 from . import common
-from .alarms import COMM_LOSS, COMM_LOSS_POINT
+from .alarms import COMM_LOSS, COMM_LOSS_POINT, CommLossHold
 from .config import all_sites
 
 log = common.setup("scheduler")
@@ -18,7 +18,7 @@ EVENTS = Counter("hvac_scheduler_alarm_events", "Comm-loss alarm events", ["acti
 SILENT = Gauge("hvac_scheduler_silent_devices", "Devices currently in comm loss")
 
 
-def check(conn) -> None:
+def check(conn, hold: CommLossHold) -> None:
     sites = all_sites()
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("SELECT mac, last_seen, now() - last_seen FROM device_last_seen")
@@ -32,6 +32,9 @@ def check(conn) -> None:
         platform_outage = seen and silent_now > len(seen) / 2
         if platform_outage:
             log.warning("%d/%d devices silent: treating as platform outage, not raising comm loss", silent_now, len(seen))
+        may_raise = hold.may_raise(time.time(), bool(platform_outage))
+        if not may_raise and not platform_outage and silent_now:
+            log.info("platform just resumed: holding comm loss for %d silent device(s)", silent_now)
         silent = 0
         for site in sites.values():
             for d in site.devices:
@@ -40,7 +43,7 @@ def check(conn) -> None:
                 last, age = seen[d.mac]
                 if age > site.comm_loss_seconds:
                     silent += 1
-                    if d.mac not in active and not platform_outage:
+                    if d.mac not in active and may_raise:
                         cur.execute("""
                             INSERT INTO alarms (site, mac, point, kind, started_at, trigger_value, threshold)
                             VALUES (%s, %s, %s, %s, now(), %s, %s)
@@ -61,11 +64,14 @@ def check(conn) -> None:
 def main() -> None:
     common.start_metrics()
     conn = common.connect_db()
+    # 暫停期 = 最長的通訊中斷門檻；間隔超過 3 個檢查週期就當作剛睡醒
+    hold = CommLossHold(hold_s=max(s.comm_loss_seconds for s in all_sites().values()),
+                        gap_s=3 * INTERVAL, now=time.time())
     log.info("checking comm loss every %ss", INTERVAL)
     while True:
         started = time.monotonic()
         try:
-            check(conn)
+            check(conn, hold)
         except Exception:
             log.exception("comm-loss check failed")
             conn.rollback()
