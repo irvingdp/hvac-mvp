@@ -3,6 +3,9 @@ name: hvac-mvp
 x-app: &app
   image: hvac-mvp:latest
   restart: unless-stopped
+  # 自家服務：非 root（Dockerfile USER）、不給任何 Linux capability、禁止提權
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
   volumes:
     - ./sites:/app/sites:ro
   environment: &app-env
@@ -75,6 +78,8 @@ services:
     image: hvac-mvp:latest
     build: .
     command: migrate
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - ./sites:/app/sites:ro
     environment:
@@ -156,6 +161,9 @@ services:
       context: .
       dockerfile: infra/caddy/Dockerfile
     restart: unless-stopped
+    # 非 root；只留綁 80 埠需要的 capability（不能加 no-new-privileges，否則執行檔的 file capability 不生效）
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
     ports:
       - "127.0.0.1:8080:80"   # 本機除錯用；對外只走 cloudflared
     depends_on: [api-a, api-b]

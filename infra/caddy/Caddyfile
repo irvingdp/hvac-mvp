@@ -1,5 +1,16 @@
 # cloudflared → caddy:80。前端靜態檔 + /api 負載平衡到 api ×2
 :80 {
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Strict-Transport-Security "max-age=31536000"
+		# React 的 style 屬性需要 'unsafe-inline'；favicon 是 data: URI
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		-Server
+	}
+
 	handle /api/* {
 		reverse_proxy api-a:8000 api-b:8000 {
 			lb_policy round_robin

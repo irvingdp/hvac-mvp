@@ -13,4 +13,8 @@ COPY src ./src
 COPY sites ./sites
 RUN uv sync --frozen --no-dev
 
+# 不以 root 執行：程式只讀 /app 與掛進來的 sites/，不寫檔
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+USER app
+
 ENTRYPOINT ["hvac-mvp"]
