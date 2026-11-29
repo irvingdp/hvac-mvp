@@ -66,8 +66,10 @@ export function FlowDiagram({ snap }: { snap: Snapshot }) {
     sb: own("shadow-b", "shadow-b", { x: 860, y: 406, w: 140, h: H }, pLabel(partsOf("ingest-shadow", "shadow-b"))),
     tsdb: { id: "timescaledb", title: "TimescaleDB", x: 1080, y: 136, w: 150, h: 88, kind: "official",
       meta: "批次 COPY · 去重", uptime: snap.pg_started_at ? now - snap.pg_started_at : null } as NodeDef,
-    sched: own("scheduler", "scheduler", { x: 1080, y: 290, w: 150, h: H }, "通訊中斷 · 每 10 秒"),
+    sched: own("scheduler", "scheduler", { x: 1080, y: 290, w: 120, h: H }, "通訊中斷 · 每 10 秒"),
     s3: { id: "s3", title: "S3", x: 640, y: 310, w: 150, h: H, kind: "roadmap", meta: "Kafka 分層儲存 · roadmap" } as NodeDef,
+    ai: { id: "ai-optimizer", title: "AI optimizer", x: 1080, y: 400, w: 170, h: H, kind: "roadmap",
+      meta: "預測負載 → 功率上限" } as NodeDef,
     apia: own("api-a", "api-a", { x: 1290, y: 96, w: 120, h: H }, `tap ${fmtRate(r("tap", "api-a"))}/s`),
     apib: own("api-b", "api-b", { x: 1290, y: 196, w: 120, h: H }, `tap ${fmtRate(r("tap", "api-b"))}/s`),
     caddy: { id: "caddy", title: "Caddy", x: 1450, y: 96, w: 110, h: H, kind: "official", meta: "負載平衡",
@@ -113,6 +115,14 @@ export function FlowDiagram({ snap }: { snap: Snapshot }) {
           <p>Kafka 的設計會保證同一個 partition 內訊息的先後順序，所以同一案場的讀值會依序被處理。</p>
         </InfoTip>
       </span>
+      <span style={{ position: "absolute", left: `${((N.ai.x + N.ai.w - 26) / VB_W) * 100}%`,
+        top: `${((N.ai.y + 4) / VB_H) * 100}%`, zIndex: 2 }}>
+        <InfoTip title="AI optimizer 怎麼決定（roadmap）" align="right">
+          <p><b style={{ display: "inline", fontSize: 12 }}>看什麼：</b>每台設備過去 1 小時的負載、冰水出水溫度、運轉狀態，加上一天中的時段。</p>
+          <p><b style={{ display: "inline", fontSize: 12 }}>模型：</b>輕量預測模型（指數平滑或線性回歸），預測未來 15 分鐘的負載與出水溫度。</p>
+          <p><b style={{ display: "inline", fontSize: 12 }}>輸出：</b>每台設備的建議功率上限。</p>
+        </InfoTip>
+      </span>
       <svg viewBox={`0 0 ${VB_W} ${VB_H}`} role="img" aria-label="資料流架構圖：各容器與即時流量">
         <text className="zone-label" x={16} y={130}>設備端</text>
         <text className="zone-label" x={232} y={130}>接入</text>
@@ -120,10 +130,20 @@ export function FlowDiagram({ snap }: { snap: Snapshot }) {
         <text className="zone-label" x={860} y={330}>consumer group「ingest-shadow」</text>
         <text className="zone-label" x={1290} y={80}>對外</text>
 
-        {/* 控制指令下發（roadmap）：從 api 回到設備 */}
+        {/* Downstream（雲端 → 設備）的控制指令（roadmap）：從 api 回到設備；設備 → 雲端的上報是 upstream */}
         <path className="edge-roadmap" d="M1350,96 L1350,18 L89,18 L89,150" />
         <text className="edge-label" x={700} y={13} textAnchor="middle" style={{ fill: "var(--text-tertiary)" }}>
-          控制指令下發（roadmap）
+          Downstream · Control Command（roadmap）
+        </text>
+
+        {/* AI optimizer（roadmap）：讀歷史讀值 → 建議指令交給 api → 接上方的 Downstream 控制指令 */}
+        <path className="edge-roadmap" d="M1218,224 L1218,400" />
+        <text className="edge-label" x={1210} y={382} textAnchor="end" style={{ fill: "var(--text-tertiary)" }}>
+          ↑ 讀過去 1 小時讀值
+        </text>
+        <path className="edge-roadmap" d="M1250,430 L1270,430 L1270,280 L1350,280 L1350,256" />
+        <text className="edge-label" x={1278} y={300} style={{ fill: "var(--text-tertiary)" }}>
+          建議指令
         </text>
 
         {edges.map((e, i) => {
