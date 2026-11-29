@@ -84,14 +84,35 @@ cd frontend && npm install && npm run dev   # /api 代理到 localhost:8080
 
 ### 換成固定網址（named tunnel）
 
-quick tunnel 的網址在 cloudflared 容器重啟時會變。改用自己放在 Cloudflare 的網域：
+quick tunnel 的網址在 cloudflared 容器重啟時會變，而且不支援 SSE（前端會退回輪詢）。改用自己放在 Cloudflare 的網域（目前是 <https://hvac.irvingdp.io>）：
 
-1. Cloudflare Zero Trust → Networks → Tunnels → 建立 tunnel，Public hostname 指向 `http://caddy:80`。
-2. 在 repo 根目錄的 `.env`（已在 .gitignore）加上：
-   ```
-   CLOUDFLARED_COMMAND=tunnel --no-autoupdate --metrics 0.0.0.0:2000 run --token <你的 tunnel token>
-   ```
-3. `docker compose up -d cloudflared`
+```bash
+cf() { docker run --rm --user "$(id -u):$(id -g)" -e HOME=/cf -w /cf/.cloudflared \
+  -v "$PWD/.cloudflared:/cf/.cloudflared" cloudflare/cloudflared:2024.12.2 "$@"; }
+mkdir -p .cloudflared                       # 已在 .gitignore / .dockerignore
+cf tunnel login                             # 瀏覽器授權，選你的網域
+cf tunnel create hvac-mvp                   # 產生 .cloudflared/<tunnel-id>.json
+cf tunnel route dns hvac-mvp hvac.example.com
+```
+
+建立 `.cloudflared/config.yml`：
+
+```yaml
+tunnel: <tunnel-id>
+credentials-file: /etc/cloudflared/<tunnel-id>.json
+ingress:
+  - hostname: hvac.example.com
+    service: http://caddy:80
+  - service: http_status:404
+```
+
+在 `.env` 加上：
+
+```
+CLOUDFLARED_COMMAND=tunnel --no-autoupdate --metrics 0.0.0.0:2000 --config /etc/cloudflared/config.yml run
+```
+
+最後 `docker compose up -d cloudflared`。
 
 ## 目錄
 
