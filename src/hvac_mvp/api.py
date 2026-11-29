@@ -127,6 +127,7 @@ class Live:
                     "kafka": self._collect_kafka(admin),
                     "simulator": self.sim_status,
                     "faults": self._fault_state(),
+                    "fault_progress": self._fault_progress(),
                     **self.slow,
                 }
                 with self.lock:
@@ -144,6 +145,8 @@ class Live:
                 SELECT (SELECT value FROM platform_meta WHERE key = 'first_reading_at') AS first_reading_at,
                        pg_postmaster_start_time() AS pg_started,
                        (SELECT count(*) FROM alarms) AS alarms_total,
+                       (SELECT count(*) FROM alarms
+                         WHERE started_at > now() - interval '24 hours' OR cleared_at IS NULL) AS alarms_24h_total,
                        (SELECT json_object_agg(name, value) FROM platform_counters) AS counters""").fetchone()
             active = conn.execute("""
                 SELECT id, site, mac, point, kind, started_at, trigger_value, threshold
@@ -170,7 +173,8 @@ class Live:
             },
             "pg_started_at": meta["pg_started"].timestamp(),
             "alarms_active": active,
-            "alarms_24h": history,
+            "alarms_24h": history,  # 最多 50 筆
+            "alarms_24h_total": meta["alarms_24h_total"],
         }
 
     @staticmethod
@@ -231,10 +235,6 @@ class Live:
             out["shadow_samples"] = [
                 {**r, "ts": _iso(r["ts"])} for r in conn.execute(
                     "SELECT * FROM shadow_diffs ORDER BY ts DESC LIMIT 8").fetchall()]
-            out["rejected_samples"] = [
-                {**r, "received_at": _iso(r["received_at"])} for r in conn.execute(
-                    "SELECT received_at, site, mac, point, reason, detail, payload FROM rejected_payloads "
-                    "ORDER BY received_at DESC LIMIT 8").fetchall()]
         return out
 
     def _collect_kafka(self, admin: AdminClient) -> dict:
@@ -285,6 +285,36 @@ class Live:
             parts[items[0]["partition"]].append(
                 {"site": site_id, "name": cfg.name, "macs": [d.mac for d in cfg.devices]})
         return [{"partition": p, "sites": sorted(v, key=lambda x: x["site"])} for p, v in parts.items()]
+
+    def _fault_progress(self) -> dict:
+        """進行中的故障，平台這端看到的進度：最新出水溫度、多久沒上報、Alarm 觸發了沒。"""
+        faults = [f for f in self.sim_status.get("active_faults", []) if f["type"] in ("overheat", "comm_loss")]
+        if not faults:
+            return {}
+        sites = all_sites()
+        out = {}
+        with pool.connection() as conn:
+            for f in faults:
+                site = sites.get(f["site"])
+                if site is None:
+                    continue
+                row = conn.execute("""
+                    SELECT (SELECT extract(epoch FROM now() - last_seen) FROM device_last_seen WHERE mac = %(mac)s) AS silent_s,
+                           (SELECT json_build_object('value', value, 'quality', quality, 'ts', ts)
+                              FROM readings WHERE mac = %(mac)s AND point = 'chw_supply_temp'
+                              ORDER BY ts DESC LIMIT 1) AS temp,
+                           (SELECT started_at FROM alarms WHERE mac = %(mac)s AND cleared_at IS NULL
+                              AND kind = %(kind)s ORDER BY started_at DESC LIMIT 1) AS alarm_at""",
+                                   {"mac": f["mac"], "kind": "comm_loss" if f["type"] == "comm_loss" else "threshold_high"}).fetchone()
+                high = next((t.high for t in site.alarm_thresholds if t.point == "chw_supply_temp"), None)
+                out[f["id"]] = {
+                    "silent_s": float(row["silent_s"]) if row["silent_s"] is not None else None,
+                    "comm_loss_seconds": site.comm_loss_seconds,
+                    "temp": row["temp"],
+                    "high": high,
+                    "alarm_at": _iso(row["alarm_at"]),
+                }
+        return out
 
     def _fault_state(self) -> dict:
         with pool.connection() as conn:
@@ -415,6 +445,36 @@ async def site_stream(site: str):
     return _sse_response(_sse(lambda: _site_live(site), 2))
 
 
+QUALITY_REASONS = {
+    "suspect": {"spike", "stuck"},
+    "rejected": {"bad_json", "missing_device_id", "unknown_device", "bad_timestamp", "future_timestamp",
+                 "missing_value", "bad_value", "out_of_range"},
+}
+
+
+@app.get("/api/quality/samples")
+def quality_samples(kind: str, reason: str):
+    """品質規則卡片點開後的資料：過去 1 小時被這條規則判到的最近 20 筆。"""
+    if reason not in QUALITY_REASONS.get(kind, set()):
+        raise HTTPException(400, "unknown kind or reason")
+    with pool.connection() as conn:
+        if kind == "suspect":
+            rows = conn.execute("""
+                SELECT ts, site, mac, point, value, quality_reason, source_raw FROM readings
+                WHERE ts > now() - interval '1 hour' AND quality = 'suspect' AND quality_reason = %s
+                ORDER BY ts DESC LIMIT 20""", (reason,)).fetchall()
+            key = "ts"
+        else:
+            rows = conn.execute("""
+                SELECT received_at, site, mac, point, reason, detail, payload FROM rejected_payloads
+                WHERE received_at > now() - interval '1 hour' AND reason = %s
+                ORDER BY received_at DESC LIMIT 20""", (reason,)).fetchall()
+            key = "received_at"
+    sites = all_sites()
+    return [{**r, key: _iso(r[key]), "site_name": sites[r["site"]].name if r["site"] in sites else r["site"]}
+            for r in rows]
+
+
 @app.get("/api/sites/{site}/series")
 def site_series(site: str, minutes: int = 60):
     _site_or_404(site)
@@ -442,8 +502,14 @@ class FaultRequest(BaseModel):
     site: str | None = None
 
 
+# 公開網址上預設關閉：任何人都能打這支 API。要開就在 .env 設 FAULT_INJECTION=on
+FAULT_INJECTION = os.environ.get("FAULT_INJECTION", "off") == "on"
+
+
 @app.post("/api/faults")
 def inject_fault(req: FaultRequest):
+    if not FAULT_INJECTION:
+        raise HTTPException(404, "fault injection is disabled")
     if req.type not in MANUAL_FAULTS:
         raise HTTPException(400, f"type must be one of {sorted(MANUAL_FAULTS)}")
     if req.site is not None:

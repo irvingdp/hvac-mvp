@@ -31,7 +31,7 @@
 | ingest-a/b/c | hvac-mvp | 解析、單位換算、品質判定、Threshold Alarm、批次寫入 |
 | shadow-a/b | hvac-mvp | 用候選版品質規則處理同一批資料，只統計差異 |
 | scheduler | hvac-mvp | 通訊中斷判斷 |
-| api-a/b | hvac-mvp | REST + SSE 即時推送、故障注入 |
+| api-a/b | hvac-mvp | REST + SSE 即時推送、手動故障注入（預設關閉） |
 | migrate | hvac-mvp | 驗證所有案場設定、建立/更新 schema（跑完就結束） |
 | Mosquitto、Kafka、TimescaleDB、Prometheus、Caddy、cloudflared | 官方 | |
 
@@ -49,9 +49,14 @@
 
 1. **總覽頁**：平台運行時間（從第一筆讀值起算，重新部署不歸零）、即時架構圖、partition 分配。
 2. **點「新竹晶圓廠」**：左邊是 YAML（°F、W），中間是它的原始上報，右邊是換算後的標準點位。再點「台北飯店」（°C、kW）比較：存進去長得一樣。
-3. **按「過熱」**：約 30–60 秒後 Threshold Alarm 出現，溫度圖越過紅色虛線；3 分鐘後故障結束，溫度降到 deadband 以下才解除。
-4. **按「通訊中斷」**：約 60–70 秒後 scheduler 觸發通訊中斷。
-5. **Rebalance**：`docker compose stop ingest-b`，約 15–20 秒後 P2、P3 分給其他實例，Alarm 狀態從 DB 接手；`docker compose start ingest-b` 再分回來。
+3. **模擬故障**：simulator 約每 5 分鐘自動讓一台設備出狀況，「模擬故障」區塊即時顯示離 Alarm 還差多少（出水溫度 → high、幾秒沒上報 → 60 秒）。
+   要現場注入：手動注入 API 在公開網址上預設關閉，先在 `.env` 設 `FAULT_INJECTION=on` 並 `docker compose up -d api-a api-b`，再從本機送出：
+   ```bash
+   curl -XPOST localhost:8080/api/faults -H 'content-type: application/json' -d '{"type":"overheat"}'    # 約 20 秒觸發 Threshold Alarm
+   curl -XPOST localhost:8080/api/faults -H 'content-type: application/json' -d '{"type":"comm_loss"}'   # 約 60 秒觸發通訊中斷
+   ```
+   開著的期間任何人都能從公開網址注入，demo 完記得把 `.env` 改回並再 `docker compose up -d api-a api-b`。
+4. **Rebalance**：`docker compose stop ingest-b`，約 15–20 秒後 P2、P3 分給其他實例，Alarm 狀態從 DB 接手；`docker compose start ingest-b` 再分回來。
 
 ## 在本機跑
 

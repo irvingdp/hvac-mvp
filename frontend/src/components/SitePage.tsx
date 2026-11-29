@@ -64,7 +64,7 @@ export function SitePage({ site }: { site: string }) {
 
       {(live?.faults ?? []).map((f) => (
         <div key={f.id} className="notice warn">
-          故障注入中（{f.source === "manual" ? "手動" : "自動劇本"}）：{FAULT_LABEL[f.type]} · <span className="mono">{f.mac}</span> · 剩 {fmtDuration(f.ends_at - now / 1000, true)}
+          模擬故障中（{f.source === "manual" ? "手動" : "自動劇本"}）：{FAULT_LABEL[f.type]} · <span className="mono">{f.mac}</span> · 剩 {fmtDuration(f.ends_at - now / 1000, true)}
         </div>
       ))}
 

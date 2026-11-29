@@ -2,7 +2,7 @@ import { useState } from "react";
 import {
   ALARM_KIND, FAULT_LABEL, REASON_LABEL, SERIES, fmtDateTime, fmtDuration, fmtInt, fmtRate, fmtTime, navigate, sum, useFetch, useNow,
 } from "../lib";
-import type { Alarm, SiteSummary, Snapshot } from "../types";
+import type { Alarm, Fault, FaultProgress, QualitySample, SiteSummary, Snapshot } from "../types";
 import { FlowDiagram } from "./FlowDiagram";
 import { InfoTip } from "./InfoTip";
 import { Sparkline } from "./LineChart";
@@ -109,81 +109,107 @@ function AlarmPanel({ snap }: { snap: Snapshot }) {
         <span className="slide-ref">slide 09</span>
       </div>
       <p className="sub">Threshold Alarm 由擁有該案場 partition 的 ingest 判斷；通訊中斷由 scheduler 判斷。生命週期 active → cleared。</p>
+      {/* 數值與 sites/*.yaml、alarms.py、scheduler.py 一致；閾值每個案場不同，這裡寫範圍 */}
+      <div className="rule-cards auto" style={{ marginBottom: 8 }}>
+        <div className="rule-card">
+          <b>出水溫度過高</b>
+          <small>冷凍水溫高於案場的 high（9–11 °C）觸發；降到 high − deadband 以下才解除</small>
+        </div>
+        <div className="rule-card">
+          <b>出水溫度過低</b>
+          <small>冷凍水溫低於案場的 low（4–5 °C）觸發；回升到 low + deadband 以上才解除</small>
+        </div>
+        <div className="rule-card">
+          <b>通訊中斷</b>
+          <small>設備超過 60 秒沒上報觸發（scheduler 每 10 秒檢查）；恢復上報就解除</small>
+        </div>
+      </div>
+      <p className="sub" style={{ marginTop: 0 }}>
+        不觸發的情況：suspect 讀值不判斷；設備停機中或開機 10 分鐘內不觸發溫度 Alarm，停機時已觸發的會解除；超過一半設備同時沒上報視為平台停擺，不觸發通訊中斷。
+      </p>
       <div className="tabs">
         <button className={`tab ${tab === "active" ? "on" : ""}`} onClick={() => setTab("active")}>目前 active（{snap.alarms_active.length}）</button>
-        <button className={`tab ${tab === "24h" ? "on" : ""}`} onClick={() => setTab("24h")}>最近 24 小時（{snap.alarms_24h.length}）</button>
+        <button className={`tab ${tab === "24h" ? "on" : ""}`} onClick={() => setTab("24h")}>最近 24 小時（{snap.alarms_24h_total ?? snap.alarms_24h.length}）</button>
       </div>
       <div className="list">
         {list.length ? list.slice(0, 10).map((a) => <AlarmRow key={a.id} a={a} now={now} />) : (
-          <div className="empty">{tab === "active" ? "目前沒有 active Alarm。可以在右邊注入一個故障。" : "最近 24 小時沒有 Alarm"}</div>
+          <div className="empty">{tab === "active" ? "目前沒有 active Alarm。simulator 約每 5 分鐘會自動讓一台設備出狀況。" : "最近 24 小時沒有 Alarm"}</div>
         )}
       </div>
+      {(() => {
+        const total = tab === "active" ? snap.alarms_active.length : (snap.alarms_24h_total ?? list.length);
+        return total > 10 ? <p className="sub" style={{ marginTop: 6, marginBottom: 0 }}>列出最近 10 筆，共 {fmtInt(total)} 筆</p> : null;
+      })()}
     </section>
   );
 }
 
-const FAULT_HELP: Record<string, string> = {
-  overheat: "出水溫度爬升超過 high，約 30–60 秒觸發 Threshold Alarm，結束後降回 deadband 內才解除",
-  spike: "每 30 秒一個跳點：產生 suspect 讀值，不觸發 Alarm（看品質統計與案場詳情）",
-  comm_loss: "設備停止上報，約 60–70 秒後 scheduler 觸發通訊中斷",
-};
-
+// 手動故障注入的按鈕先從前端拿掉；後端的 POST /api/faults 預設也關閉（FAULT_INJECTION）
 function FaultPanel({ snap }: { snap: Snapshot }) {
   const now = useNow() / 1000;
-  const sites = useFetch<SiteSummary[]>("/api/sites");
-  const [site, setSite] = useState("");
-  const [msg, setMsg] = useState<{ text: string; warn?: boolean } | null>(null);
-  const cooldown = Math.max(0, (snap.faults?.available_at ?? 0) - now);
   const faults = snap.simulator?.active_faults ?? [];
-
-  const inject = async (type: string) => {
-    setMsg(null);
-    const r = await fetch("/api/faults", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type, site: site || null }),
-    });
-    const body = await r.json().catch(() => ({}));
-    if (r.ok) setMsg({ text: `已送出「${FAULT_LABEL[type]}」：api → MQTT simulator/faults → simulator 挑一台設備開始異常上報` });
-    else setMsg({ text: body?.detail?.message ? `${body.detail.message}，${body.detail.retry_after_s} 秒後可再試` : "送出失敗", warn: true });
-  };
-
   return (
     <section className="panel">
       <div className="panel-head">
-        <h2>故障注入</h2>
+        <h2>模擬故障</h2>
         <span className="slide-ref">只作用在模擬設備</span>
       </div>
-      <p className="sub">讓異常資料走完整條 pipeline，Alarm 由真實流程觸發。每次持續 {snap.faults?.duration_s ?? 180} 秒，結束後才能再注入。</p>
-      <select className="select" value={site} onChange={(e) => setSite(e.target.value)} aria-label="選擇案場">
-        <option value="">隨機案場</option>
-        {sites?.map((s) => <option key={s.site} value={s.site}>{s.name}（{s.site}）</option>)}
-      </select>
-      <div className="fault-buttons">
-        {(["overheat", "spike", "comm_loss"] as const).map((t) => (
-          <button key={t} className="fault-btn" disabled={cooldown > 0} onClick={() => inject(t)}>
-            <b>{FAULT_LABEL[t]}</b>
-            <small>{FAULT_HELP[t]}</small>
-          </button>
-        ))}
-      </div>
-      {cooldown > 0 && <div className="notice">冷卻中：{Math.ceil(cooldown)} 秒後可再注入</div>}
-      {msg && <div className={`notice ${msg.warn ? "warn" : ""}`} style={{ marginTop: 6 }}>{msg.text}</div>}
+      <p className="sub">simulator 會自動讓設備出狀況，異常資料走完整條 pipeline，Alarm 由真實流程觸發。</p>
       <h2 style={{ marginTop: 14, fontSize: 13 }}>進行中的故障</h2>
       <div className="list" style={{ marginTop: 6 }}>
         {faults.length ? faults.map((f) => (
-          <div key={f.id} className="row fault-row clickable" onClick={() => navigate(`#/sites/${f.site}`)}>
-            <span className={`badge ${f.source === "manual" ? "suspect" : "neutral"}`}>{f.source === "manual" ? "手動" : "自動劇本"}</span>
-            <div>{FAULT_LABEL[f.type]} · {f.site_name} <span className="mono" style={{ color: "var(--text-secondary)" }}>{f.mac}</span></div>
-            <div className="mono" style={{ color: "var(--text-secondary)", fontSize: 12 }}>剩 {fmtDuration(f.ends_at - now, true)}</div>
+          <div key={f.id} className="row fault-card clickable" onClick={() => navigate(`#/sites/${f.site}`)}>
+            <div className="fault-row">
+              <span className={`badge ${f.source === "manual" ? "suspect" : "neutral"}`}>{f.source === "manual" ? "手動" : "自動劇本"}</span>
+              <div>{FAULT_LABEL[f.type]} · {f.site_name} <span className="mono" style={{ color: "var(--text-secondary)" }}>{f.mac}</span></div>
+              <div className="mono" style={{ color: "var(--text-secondary)", fontSize: 12 }}>剩 {fmtDuration(f.ends_at - now, true)}</div>
+            </div>
+            <FaultProgressLine f={f} p={snap.fault_progress?.[f.id]} now={now} age={now - snap.generated_at} />
           </div>
         )) : <div className="empty">沒有進行中的故障</div>}
       </div>
       {snap.simulator?.next_auto_fault_at && (
         <p className="sub" style={{ marginTop: 8, marginBottom: 0 }}>
-          自動劇本：約每 30 分鐘一次，下一次約 {fmtDuration(snap.simulator.next_auto_fault_at - now, true)} 後
+          自動劇本：約每 5 分鐘一次，下一次約 {fmtDuration(snap.simulator.next_auto_fault_at - now, true)} 後
         </p>
       )}
     </section>
+  );
+}
+
+/** 故障進行中，平台這端看到的進度：離 Alarm 還差多少 */
+function FaultProgressLine({ f, p, now, age }: { f: Fault; p?: FaultProgress; now: number; age: number }) {
+  if (f.type !== "overheat" && f.type !== "comm_loss") return null;
+  const since = Math.max(0, Math.floor(now - f.started_at));
+  if (!p) return <div className="fault-progress"><span className="hint">注入 {since} 秒 · 等待平台收到資料…</span></div>;
+  if (p.alarm_at) {
+    const after = Math.max(0, Math.round(new Date(p.alarm_at).getTime() / 1000 - f.started_at));
+    return (
+      <div className="fault-progress">
+        <span className="badge active">Alarm</span>
+        <span>{f.type === "overheat" ? "Threshold Alarm" : "通訊中斷 Alarm"} 已觸發 · 注入後 {after} 秒</span>
+      </div>
+    );
+  }
+  let ratio = 0;
+  let text = "";
+  if (f.type === "overheat") {
+    const t = p.temp?.value;
+    if (t == null || p.high == null) return null;
+    ratio = (t - (p.high - 4)) / 4;  // 進度條從 high − 4 °C 畫到 high
+    text = `出水溫度 ${t.toFixed(1)} °C → high ${p.high.toFixed(1)} °C${p.temp?.quality === "suspect" ? "（這筆被判為 suspect，不觸發）" : ""}`;
+  } else {
+    const silent = (p.silent_s ?? 0) + Math.max(0, age);
+    ratio = silent / p.comm_loss_seconds;
+    text = `已 ${Math.floor(silent)} 秒沒上報 → ${p.comm_loss_seconds} 秒觸發（scheduler 每 10 秒檢查）`;
+  }
+  return (
+    <div className="fault-progress">
+      <div className="bar-track" style={{ flex: "0 0 120px" }}>
+        <div className="bar-fill" style={{ width: `${Math.min(100, Math.max(3, ratio * 100))}%`, background: "var(--warning)" }} />
+      </div>
+      <span>{text} · 注入 {since} 秒</span>
+    </div>
   );
 }
 
@@ -346,7 +372,7 @@ function Bars({ data, color, total }: { data: Record<string, number>; color: str
 // 判定規則：數值與 points.py、quality.py（PRODUCTION_RULES）、normalize.py 一致
 const SUSPECT_RULES: [string, string][] = [
   ["spike", "每分鐘變化超過門檻（冷凍水溫 6 °C/min、功率 600 kW/min）；連續 3 筆都跳就接受為新水準"],
-  ["stuck", "冷凍水溫連續 15 分鐘數值完全不變"],
+  ["stuck", "冷凍水溫或功率連續 15 分鐘數值完全不變"],
 ];
 const REJECT_RULES: [string, string][] = [
   ["bad_json", "整份上報無法解析成 JSON"],
@@ -359,23 +385,61 @@ const REJECT_RULES: [string, string][] = [
   ["out_of_range", "換算後超出物理範圍，例如冷凍水溫 0–30 °C（只拒收該點位）"],
 ];
 
-function RuleGroup({ title, kind, rules, counts }: {
-  title: string; kind: "suspect" | "rejected"; rules: [string, string][]; counts: Record<string, number>;
+type QualityKind = "suspect" | "rejected";
+
+function RuleGroup({ title, kind, rules, counts, selected, onSelect }: {
+  title: string; kind: QualityKind; rules: [string, string][]; counts: Record<string, number>;
+  selected: string | null; onSelect: (reason: string | null) => void;
 }) {
   return (
     <div style={{ marginTop: 12 }}>
-      <div className="label" style={{ marginBottom: 6 }}><span className={`badge ${kind}`}>{kind}</span> {title.split("：")[1]}</div>
+      <div className="label" style={{ marginBottom: 6 }}><span className={`badge ${kind}`}>{kind}</span> {title}</div>
       <div className="rule-cards auto">
         {rules.map(([reason, desc]) => {
           const n = counts[reason] ?? 0;
+          const on = selected === reason;
           return (
-            <div key={reason} className="rule-card">
+            <button key={reason} type="button" className={`rule-card clickable ${on ? "on" : ""}`} aria-pressed={on}
+              onClick={() => onSelect(on ? null : reason)}>
               <div className="rule-top"><b>{REASON_LABEL[reason] ?? reason}</b><span className={n ? "" : "zero"}>{fmtInt(n)}</span></div>
               <small>{desc}</small>
-            </div>
+            </button>
           );
         })}
       </div>
+      {selected && <QualitySamples key={`${kind}:${selected}`} kind={kind} reason={selected} />}
+    </div>
+  );
+}
+
+/** 點開規則卡片：過去 1 小時被這條規則判到的最近 20 筆 */
+function QualitySamples({ kind, reason }: { kind: QualityKind; reason: string }) {
+  const rows = useFetch<QualitySample[]>(`/api/quality/samples?kind=${kind}&reason=${reason}`, 10000);
+  return (
+    <div className="samples">
+      <div className="samples-head">
+        <b>{REASON_LABEL[reason] ?? reason}</b>
+        <span>{rows ? `過去 1 小時最近 ${rows.length} 筆` : "讀取中…"}</span>
+      </div>
+      {rows && !rows.length && <div className="empty">過去 1 小時沒有</div>}
+      {rows && rows.length > 0 && (
+        <div className="list">
+          {rows.map((r, i) => (
+            <div key={i} className="row sample-row">
+              <div className="sample-meta">
+                <span className="mono">{fmtTime((r.ts ?? r.received_at)!)}</span>
+                <a onClick={() => navigate(`#/sites/${r.site}`)}>{r.site_name}</a>
+                {r.mac && <span className="mono">{r.mac}</span>}
+                {r.point && <span className="mono">{r.point}</span>}
+                {kind === "suspect"
+                  ? <span>值 <b className="mono">{r.value?.toFixed(2)}</b>{r.source_raw ? ` · 原始 ${r.source_raw}` : ""}</span>
+                  : r.detail && <span>{r.detail}</span>}
+              </div>
+              {kind === "rejected" && r.payload && <code className="sample-payload">{r.payload}</code>}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -386,7 +450,8 @@ function QualityPanel({ snap }: { snap: Snapshot }) {
   const suspect = q?.written?.suspect ?? 0;
   const rejected = sum(q?.rejected);
   const total = good + suspect + rejected || 1;
-  const [showSamples, setShowSamples] = useState(false);
+  const [picked, setPicked] = useState<{ kind: QualityKind; reason: string } | null>(null);
+  const pick = (kind: QualityKind) => (reason: string | null) => setPicked(reason ? { kind, reason } : null);
   return (
     <section className="panel">
       <div className="panel-head">
@@ -408,24 +473,11 @@ function QualityPanel({ snap }: { snap: Snapshot }) {
         <div><div className="label" style={{ marginBottom: 6 }}>suspect 原因</div><Bars data={q?.suspect ?? {}} color="var(--warning)" total={total} /></div>
         <div><div className="label" style={{ marginBottom: 6 }}>拒收原因</div><Bars data={q?.rejected ?? {}} color="var(--critical)" total={total} /></div>
       </div>
-      <RuleGroup title="suspect：保留讀值並標記原因" kind="suspect" rules={SUSPECT_RULES} counts={q?.suspect ?? {}} />
-      <RuleGroup title="rejected：拒收，原始上報另存拒收表" kind="rejected" rules={REJECT_RULES} counts={q?.rejected ?? {}} />
-      <button className="tab" style={{ marginTop: 12 }} onClick={() => setShowSamples(!showSamples)}>
-        {showSamples ? "隱藏" : "看看"}最近被拒收的原始上報
-      </button>
-      {showSamples && (
-        <div className="list" style={{ marginTop: 8 }}>
-          {(snap.rejected_samples ?? []).map((r, i) => (
-            <div key={i} className="row" style={{ gridTemplateColumns: "1fr" }}>
-              <div style={{ fontSize: 12 }}>
-                <span className="badge rejected">{REASON_LABEL[r.reason] ?? r.reason}</span>{" "}
-                <span style={{ color: "var(--text-secondary)" }}>{r.site} · {fmtTime(r.received_at)}{r.point ? ` · ${r.point}` : ""}{r.detail ? ` · ${r.detail}` : ""}</span>
-              </div>
-              <code style={{ fontSize: 11, color: "var(--text-secondary)", wordBreak: "break-all" }}>{r.payload}</code>
-            </div>
-          ))}
-        </div>
-      )}
+      <p className="sub" style={{ marginTop: 12, marginBottom: 0 }}>點規則卡片，看過去 1 小時被它判到的資料。</p>
+      <RuleGroup title="保留讀值並標記原因" kind="suspect" rules={SUSPECT_RULES} counts={q?.suspect ?? {}}
+        selected={picked?.kind === "suspect" ? picked.reason : null} onSelect={pick("suspect")} />
+      <RuleGroup title="拒收，原始上報另存拒收表" kind="rejected" rules={REJECT_RULES} counts={q?.rejected ?? {}}
+        selected={picked?.kind === "rejected" ? picked.reason : null} onSelect={pick("rejected")} />
     </section>
   );
 }

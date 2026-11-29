@@ -26,10 +26,11 @@ from .points import from_canonical
 log = common.setup("simulator")
 
 PERIOD = 10.0  # 平均上報間隔；實際間隔隨整體負載與每台設備抖動變化
-MIN_INTERVAL, MAX_INTERVAL = 5.0, 20.0  # 下限：ts 只到秒，間隔太短會放大算出的變化率；上限遠低於通訊中斷 60 秒
+MIN_INTERVAL, MAX_INTERVAL = 5.0, 20.0  # 上限遠低於通訊中斷 60 秒
+FAULT_INTERVAL = 2.0  # 被注入故障（仍在上報）的設備改成每 2 秒上報，demo 時不用等下一次上報
 DIRTY_RATE = 0.005
-MAX_TEMP_RATE = 0.075  # 每秒最多變化 0.075 °C（4.5 °C/min；ts 取整到秒最壞再放大 1.25 倍仍低於跳點門檻 6 °C/min）
-AUTO_FAULT_EVERY = 30 * 60
+MAX_TEMP_RATE = 0.075  # 每秒最多變化 0.075 °C（4.5 °C/min，低於跳點門檻 6 °C/min；ts 精確到毫秒，間隔短也不會放大）
+AUTO_FAULT_EVERY = 5 * 60  # 自動劇本約每 5 分鐘注入一次故障（±1 分鐘）
 RUN_CYCLE_EVERY = 45 * 60
 STOP_DURATION = 5 * 60
 OVERHEAT_MIN_RUNTIME = 11 * 60  # 開機寬限 10 分鐘之後才注入過熱
@@ -64,6 +65,7 @@ class Device:
     temp: float
     run_since: float
     last_step_at: float | None = None
+    slot_seq: int = 0  # 排程裡有效的那個 slot；被插隊時舊 slot 作廢
     running: bool = True
     stopped_until: float | None = None
     fault: Fault | None = None
@@ -105,6 +107,8 @@ class Simulator:
         self.next_auto_fault = now + 120
         self.next_run_cycle = now + 300
         self.drift = 0.0
+        self.kicked: list[Device] = []  # 剛被注入故障、要立刻上報的設備
+        self.status_now = False
 
     # ---- MQTT ------------------------------------------------------------------
     def _on_connect(self, client, userdata, flags, reason_code, properties):
@@ -125,20 +129,24 @@ class Simulator:
         with self.lock:
             candidates = [d for d in self.devices if d.fault is None and d.running and (site is None or d.site.site == site)]
             if ftype == "overheat":
-                candidates = [d for d in candidates if now - d.run_since >= OVERHEAT_MIN_RUNTIME]
+                candidates = [d for d in candidates if now - d.run_since >= OVERHEAT_MIN_RUNTIME and d.high is not None]
+                if site is None:  # 隨機案場時挑離 high 最近的幾台，溫度要爬的距離短，Alarm 比較快出現
+                    candidates = sorted(candidates, key=lambda d: d.high - d.temp)[:5]
             if not candidates:
                 log.warning("no device available for %s fault (site=%s)", ftype, site)
                 return None
             d = self.rng.choice(candidates)
             d.fault = Fault(fid or uuid.uuid4().hex[:8], ftype, source, now, now + duration_s,
                             frozen=round(d.temp, 2) if ftype == "stuck" else None, next_spike_at=now)
+            self.kicked.append(d)
+            self.status_now = True
         FAULTS_STARTED.labels(ftype, source).inc()
         log.info("fault %s on %s/%s for %ss (%s)", ftype, d.site.site, d.mac, duration_s, source)
         return d
 
     def _scenario(self, now: float) -> None:
         if now >= self.next_auto_fault:
-            self.next_auto_fault = now + AUTO_FAULT_EVERY + self.rng.uniform(-300, 300)
+            self.next_auto_fault = now + AUTO_FAULT_EVERY + self.rng.uniform(-60, 60)
             ftype = self.rng.choices(list(AUTO_WEIGHTS), weights=list(AUTO_WEIGHTS.values()))[0]
             self.inject(ftype, None, FAULT_DURATION[ftype], "auto")
         if now >= self.next_run_cycle:
@@ -172,7 +180,8 @@ class Simulator:
             k = dt / PERIOD  # 溫度變化依實際經過時間縮放，間隔長短不影響曲線
             cap = MAX_TEMP_RATE * dt
             delta = (target - d.temp) * min(1.0, (0.3 if abs(target - d.temp) < 1 else 1.0) * k)
-            d.temp += max(-cap, min(cap, delta)) + self.rng.gauss(0, 0.04 * math.sqrt(k))
+            # 雜訊也算進上限：每 2 秒上報時，爬升 + 雜訊仍低於跳點門檻
+            d.temp += max(-cap, min(cap, delta + self.rng.gauss(0, 0.04 * math.sqrt(k))))
 
             temp = d.temp
             if f and f.type == "stuck":
@@ -212,7 +221,7 @@ class Simulator:
                 values[temp_map.source] = int(raw * 10) if temp_map.unit == "degC_x10" else raw
             elif kind == "unknown_device":
                 mac = "FFFF" + mac[4:]
-        doc = {"ts": ts.isoformat(timespec="seconds").replace("+00:00", "Z"), site.device_id_field: mac, "values": values}
+        doc = {"ts": ts.isoformat(timespec="milliseconds").replace("+00:00", "Z"), site.device_id_field: mac, "values": values}
         return json.dumps(doc).encode()
 
     # ---- 主迴圈 -------------------------------------------------------------------
@@ -246,6 +255,8 @@ class Simulator:
         self.client.loop_start()
         now = time.time()
         heap = [_Slot(now + i * PERIOD / len(self.devices), i, d) for i, d in enumerate(self.devices)]
+        for i, d in enumerate(self.devices):
+            d.slot_seq = i
         heapq.heapify(heap)
         seq = len(heap)
         next_status = now
@@ -253,17 +264,29 @@ class Simulator:
         while True:
             now = time.time()
             self._scenario(now)
-            if now >= next_status:
+            with self.lock:
+                kicked, self.kicked = self.kicked, []
+                status_now, self.status_now = self.status_now, False
+            for d in kicked:  # 插隊：剛被注入故障的設備馬上上報一次
+                seq += 1
+                d.slot_seq = seq
+                heapq.heappush(heap, _Slot(now, seq, d))
+            if now >= next_status or status_now:
                 self.client.publish(common.SIM_STATUS_TOPIC, json.dumps(self.status()), qos=1, retain=True)
                 next_status = now + 2
             while heap and heap[0].at <= now:
                 slot = heapq.heappop(heap)
+                if slot.seq != slot.device.slot_seq:
+                    continue  # 已被插隊取代的舊 slot
                 payload = self.step(slot.device, now)
                 if payload is not None and self.client.is_connected():
                     self.client.publish(f"sites/{slot.device.site.site}/readings", payload, qos=1)
                     PUBLISHED.inc()
                 seq += 1
-                heapq.heappush(heap, _Slot(now + self.next_interval(now), seq, slot.device))
+                slot.device.slot_seq = seq
+                f = slot.device.fault
+                interval = FAULT_INTERVAL if f and f.type != "comm_loss" else self.next_interval(now)
+                heapq.heappush(heap, _Slot(now + interval, seq, slot.device))
             time.sleep(0.05)
 
 

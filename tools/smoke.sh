@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tools/init-env.sh
+export FAULT_INJECTION=on  # smoke 要用手動注入驗證 Alarm；本機跑完後 api 會保持開啟，記得 docker compose up -d api-a api-b 關回去
 SERVICES="mosquitto kafka timescaledb migrate simulator mqtt-bridge ingest-a ingest-b ingest-c shadow-a shadow-b scheduler api-a api-b prometheus caddy"
 psql() { docker compose exec -T timescaledb psql -U hvac -tAc "$1"; }
 wait_for() { # $1 描述, $2 秒數, 其餘為指令

@@ -140,12 +140,14 @@ services:
       <<: *app-env
       INSTANCE: api-a
       PROM_URL: http://prometheus:9090
+      FAULT_INJECTION: ${FAULT_INJECTION:-off}  # 手動故障注入 API；公開網址上預設關閉
   api-b:
     <<: *api
     environment:
       <<: *app-env
       INSTANCE: api-b
       PROM_URL: http://prometheus:9090
+      FAULT_INJECTION: ${FAULT_INJECTION:-off}
 
   # ---- 對外與觀測（官方 image）-------------------------------------------------------
   caddy:

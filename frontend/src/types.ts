@@ -23,6 +23,23 @@ export type Fault = {
   ends_at: number;
 };
 
+export type FaultProgress = {
+  silent_s: number | null;
+  comm_loss_seconds: number;
+  temp: { value: number; quality: string; ts: string } | null;
+  high: number | null;
+  alarm_at: string | null;
+};
+
+/** 品質規則卡片點開後的一筆：suspect 讀值或拒收紀錄 */
+export type QualitySample = {
+  site: string; site_name: string; mac: string | null; point: string | null;
+  // suspect
+  ts?: string; value?: number; quality_reason?: string; source_raw?: string | null;
+  // rejected
+  received_at?: string; reason?: string; detail?: string | null; payload?: string;
+};
+
 export type RawItem = { site: string; partition: number; offset: number; received_at: number; payload: string };
 
 export type GroupState = {
@@ -47,6 +64,7 @@ export type Snapshot = {
   pg_started_at: number;
   alarms_active: Alarm[];
   alarms_24h: Alarm[];
+  alarms_24h_total?: number;
   flow: {
     rates: Record<string, Record<string, number>>;
     up: Record<string, number>;
@@ -61,6 +79,7 @@ export type Snapshot = {
     next_auto_fault_at?: number;
   };
   faults: { available_at: number; types: string[]; duration_s: number };
+  fault_progress?: Record<string, FaultProgress>;
   raw_recent: RawItem[];
   partition_map?: { partition: number; sites: { site: string; name: string; macs: string[] }[] }[];
   quality_1h?: {
@@ -72,10 +91,6 @@ export type Snapshot = {
   shadow_samples?: {
     ts: string; site: string; mac: string; point: string; value: number;
     prod_quality: string; candidate_quality: string; candidate_reason: string | null;
-  }[];
-  rejected_samples?: {
-    received_at: string; site: string; mac: string | null; point: string | null;
-    reason: string; detail: string; payload: string;
   }[];
   throughput_1h?: [number, number][];
 };

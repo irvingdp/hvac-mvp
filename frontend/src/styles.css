@@ -138,6 +138,19 @@ main { padding: 20px 24px 48px; max-width: 1600px; margin: 0 auto; display: grid
 .notice.warn { color: var(--warning); }
 .rule-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0 0 10px; }
 .rule-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.rule-card.clickable { font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.rule-card.clickable:hover { background: #2a2b2d; }
+.rule-card.clickable.on { border-color: var(--accent); }
+.rule-card.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.samples { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.samples-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; font-size: 13px; }
+.samples-head span { color: var(--text-secondary); font-size: 12px; }
+.samples .list { max-height: 360px; overflow: auto; }
+.sample-row { grid-template-columns: 1fr; gap: 4px; background: var(--surface-1); }
+.sample-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 12px; color: var(--text-secondary); }
+.sample-meta a { color: var(--text-primary); cursor: pointer; }
+.sample-meta a:hover { text-decoration: underline; }
+.sample-payload { font-size: 11px; color: var(--text-secondary); word-break: break-all; }
 .rule-cards.auto { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); margin: 0; }
 .rule-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .rule-top span { font-family: var(--mono); font-size: 13px; color: var(--text-primary); }
@@ -146,6 +159,10 @@ main { padding: 20px 24px 48px; max-width: 1600px; margin: 0 auto; display: grid
 .rule-card span { display: block; font-family: var(--mono); font-size: 13px; color: var(--text-primary); margin-top: 2px; }
 .rule-card small { color: var(--text-secondary); font-size: 11px; line-height: 1.4; display: block; margin-top: 2px; }
 .fault-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+.fault-card { grid-template-columns: 1fr; gap: 6px; }
+.fault-card .fault-row { display: grid; align-items: center; gap: 10px; }
+.fault-progress { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-secondary); }
+.fault-progress .bar-track { height: 6px; }
 
 /* ---- 品質 ---- */
 .bars { display: grid; gap: 6px; }
