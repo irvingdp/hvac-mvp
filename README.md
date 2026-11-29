@@ -4,7 +4,6 @@
 
 **差異是資料，不是程式。** 新增一個案場是新增一份 `sites/<site>.yaml`，不是新增一個 `if`。
 
-- 簡報：<https://irvingdp.github.io/hvac-mvp/>
 - 名詞定義：[GLOSSARY.md](GLOSSARY.md)
 - 設計決策：[docs/adr/](docs/adr/)（0001–0007）
 
@@ -88,7 +87,6 @@ src/hvac_mvp/       所有自家服務（同一個 package、同一個 image）
   schema.sql        TimescaleDB schema（hypertable、壓縮、retention、continuous aggregate）
 frontend/           dashboard（Vite + React + TS，SSE）
 infra/              Mosquitto、Caddy、Prometheus 設定
-docs/slides/        簡報（GitHub Pages）
 docs/adr/           設計決策
 tools/              案場產生器、smoke test
 ```
