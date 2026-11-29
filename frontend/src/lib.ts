@@ -1,5 +1,50 @@
 import { useEffect, useState } from "react";
 
+// ---- Cloudflare 人類驗證：通行 cookie 過期時，背景請求會被要求重新驗證 ----------------
+// 被擋下的回應是 403 + `cf-mitigated: challenge`。背景請求沒辦法顯示驗證頁，所以重新整理整頁，
+// 讓 Cloudflare 顯示驗證畫面；60 秒內又遇到就不再自動重整，改請使用者自己按（避免無限重整）。
+const RELOAD_KEY = "hvac-challenge-reload-at";
+const RELOAD_GUARD_MS = 60_000;
+let reverifyNeeded = false;
+const reverifyListeners = new Set<(v: boolean) => void>();
+
+export function isChallenge(r: Response): boolean {
+  return r.status === 403 && r.headers.get("cf-mitigated") === "challenge";
+}
+
+function handleChallenge(): void {
+  const last = Number(sessionStorage.getItem(RELOAD_KEY) || 0);
+  if (Date.now() - last > RELOAD_GUARD_MS) {
+    sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+    window.location.reload();
+    return;
+  }
+  if (!reverifyNeeded) {
+    reverifyNeeded = true;
+    reverifyListeners.forEach((f) => f(true));
+  }
+}
+
+/** 所有 API 請求都走這裡：遇到 Cloudflare 驗證就處理，其他錯誤照常丟出 */
+export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  const r = await fetch(url, init);
+  if (isChallenge(r)) {
+    handleChallenge();
+    throw new Error("cloudflare challenge");
+  }
+  return r;
+}
+
+/** 需要使用者手動重新驗證時為 true（自動重整已在 60 秒內用過一次） */
+export function useReverifyNeeded(): boolean {
+  const [v, setV] = useState(reverifyNeeded);
+  useEffect(() => {
+    reverifyListeners.add(setV);
+    return () => { reverifyListeners.delete(setV); };
+  }, []);
+  return v;
+}
+
 /**
  * 即時資料：優先用 SSE；5 秒內收不到任何事件（例如 Cloudflare quick tunnel 不支援 SSE）就改成每 2 秒輪詢 pollUrl。
  * EventSource 遇到 HTTP 錯誤（例如 502）會直接關閉不重連，所以自己重連。
@@ -21,7 +66,7 @@ export function useStream<T>(url: string | null, pollUrl?: string): { data: T | 
       es?.close();
       setMode("poll");
       const load = () =>
-        fetch(pollUrl!)
+        apiFetch(pollUrl!)
           .then((r) => (r.ok ? r.json() : Promise.reject()))
           .then((d) => { if (!closed) { setData(d); setConnected(true); } })
           .catch(() => setConnected(false));
@@ -38,6 +83,8 @@ export function useStream<T>(url: string | null, pollUrl?: string): { data: T | 
       };
       es.onerror = () => {
         setConnected(false);
+        // EventSource 看不到狀態碼：探測一次，確認是不是 Cloudflare 要求重新驗證
+        apiFetch("/api/health", { cache: "no-store" }).catch(() => {});
         if (es?.readyState === EventSource.CLOSED && !closed && !poll) retry = setTimeout(open, 2000);
       };
     };
@@ -60,7 +107,7 @@ export function useFetch<T>(url: string | null, refreshMs = 0): T | null {
     if (!url) return;
     let alive = true;
     const load = () =>
-      fetch(url)
+      apiFetch(url)
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => alive && d && setData(d))
         .catch(() => {});

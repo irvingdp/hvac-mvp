@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Overview } from "./components/Overview";
 import { SitePage } from "./components/SitePage";
 import { InfoTip } from "./components/InfoTip";
-import { navigate, useStream } from "./lib";
+import { navigate, useReverifyNeeded, useStream } from "./lib";
 import type { Snapshot } from "./types";
 
 const REPO = "https://github.com/irvingdp/hvac-mvp";
@@ -30,6 +30,7 @@ function useHash() {
 export function App() {
   const hash = useHash();
   const { data: snap, connected, mode } = useStream<Snapshot>("/api/stream", "/api/snapshot");
+  const reverify = useReverifyNeeded();
   const site = hash.match(/^#\/sites\/([\w-]+)/)?.[1];
 
   return (
@@ -54,6 +55,11 @@ export function App() {
         <div className="spacer" />
         <a href={SLIDES} target="_blank" rel="noreferrer" style={{ color: "var(--text-secondary)", fontSize: 13 }}>slide</a>
         <a href={REPO} target="_blank" rel="noreferrer" style={{ color: "var(--text-secondary)", fontSize: 13 }}>GitHub</a>
+        {reverify && (
+          <button className="tab" onClick={() => window.location.reload()} title="Cloudflare 要求重新驗證是否為人類">
+            需要重新驗證 · 重新整理
+          </button>
+        )}
         <span className="conn">
           <span className={`dot ${connected ? "good" : "bad"}`} />
           {connected ? `即時${mode === "poll" ? "（輪詢）" : ""} · ${snap?.served_by ?? ""}` : "重新連線中…"}
