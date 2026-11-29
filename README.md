@@ -37,13 +37,20 @@
 
 自家服務全部是**同一個 `hvac-mvp` image**，用不同的 command 啟動（`hvac-mvp ingest`、`hvac-mvp api`…）。
 
+- **平台停了不等於設備斷線**：超過一半的設備同時沒上報時，scheduler 判斷是平台這端的問題，不會一口氣觸發上百個通訊中斷；平台剛恢復時也先暫停 60 秒。
+- **觀測不掛 Docker socket**：dashboard 上的流量與 uptime 全部來自各服務自己暴露的 Prometheus 指標，對外公開的 api 不碰主機權限。
+
 ## ADR
 
-- **同一案場由同一個實例依序處理**：topic `raw` 以案場 ID 為 key。Threshold Alarm 的狀態（deadband、開機寬限）就留在擁有該 partition 的 ingest 裡，rebalance 時以 DB 為準接手。→ [ADR 0001](docs/adr/0001-alarm-state-follows-partition.md)
-- **沒有一筆被默默丟掉**：good / suspect 進 `readings`，拒收的整份原始上報進 `rejected_payloads`。→ [ADR 0006](docs/adr/0006-rejected-payloads-stored-separately.md)
-- **at-least-once + 去重**：同一個 transaction 寫完才 commit offset，重播由唯一索引擋掉。→ [ADR 0007](docs/adr/0007-at-least-once-with-dedupe.md)
-- **平台停了不等於設備斷線**：超過一半的設備同時沒上報時，scheduler 判斷是平台這端的問題，不會一口氣觸發上百個通訊中斷。
-- **觀測不掛 Docker socket**：dashboard 上的流量與 uptime 全部來自各服務自己暴露的 Prometheus 指標，對外公開的 api 不碰主機權限。
+| # | 決策 | 一句話 |
+|---|---|---|
+| [0001](docs/adr/0001-alarm-state-follows-partition.md) | Threshold Alarm 的判斷跟著 Kafka partition 走，狀態以 DB 為準 | 同一案場由擁有該 partition 的 ingest 實例依序判斷，不需要分散式鎖；rebalance 後從 DB 載入 active Alarm 接手 |
+| [0002](docs/adr/0002-self-hosted-on-mac-via-cloudflare-tunnel.md) | Demo 環境自架在個人 Mac，用 Cloudflare Tunnel 對外 | 免費雲端方案不是會休眠就是記憶體不夠；不開放任何對內連接埠 |
+| [0003](docs/adr/0003-timescaledb-over-plain-postgres.md) | 讀值存在 TimescaleDB，而不是純 PostgreSQL | 時間分區、保留期限、1 分鐘聚合、壓縮都內建，SQL 與 driver 跟 PostgreSQL 一樣 |
+| [0004](docs/adr/0004-site-differences-are-data.md) | 案場差異是資料，不是程式 | 新增案場是新增一份 `sites/<site>.yaml`，不是新增一個 `if` |
+| [0005](docs/adr/0005-kafka-between-mqtt-and-ingest.md) | MQTT 與 ingest 之間放 Kafka，即使流量很低 | 要的是依案場分 partition 保序、停機不掉資料、多個 consumer group 讀同一份資料 |
+| [0006](docs/adr/0006-rejected-payloads-stored-separately.md) | 拒收的資料整份另存，不進讀值表 | `readings` 只放 good / suspect，拒收的原始上報與原因另存 `rejected_payloads` |
+| [0007](docs/adr/0007-at-least-once-with-dedupe.md) | 寫入是 at-least-once，靠去重得到效果上只寫一次 | 同一個 transaction 寫完才 commit offset，重播由唯一索引擋掉 |
 
 ## Dev
 
