@@ -1,0 +1,53 @@
+import { useEffect, useState } from "react";
+import { Overview } from "./components/Overview";
+import { SitePage } from "./components/SitePage";
+import { InfoTip } from "./components/InfoTip";
+import { navigate, useStream } from "./lib";
+import type { Snapshot } from "./types";
+
+const REPO = "https://github.com/irvingdp/hvac-mvp";
+const SLIDES = "https://irvingdp.github.io/hvac-mvp/";
+
+function useHash() {
+  const [hash, setHash] = useState(window.location.hash);
+  useEffect(() => {
+    const on = () => { setHash(window.location.hash); window.scrollTo(0, 0); };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  return hash;
+}
+
+export function App() {
+  const hash = useHash();
+  const { data: snap, connected, mode } = useStream<Snapshot>("/api/stream", "/api/snapshot");
+  const site = hash.match(/^#\/sites\/([\w-]+)/)?.[1];
+
+  return (
+    <>
+      <header className="topbar">
+        <a className="brand" onClick={() => navigate("#/")}>
+          <b>hvac-mvp</b>
+        </a>
+        <div className="spacer" />
+        <a href={SLIDES} target="_blank" rel="noreferrer" style={{ color: "var(--text-secondary)", fontSize: 13 }}>slide</a>
+        <a href={REPO} target="_blank" rel="noreferrer" style={{ color: "var(--text-secondary)", fontSize: 13 }}>GitHub</a>
+        <span className="conn">
+          <span className={`dot ${connected ? "good" : "bad"}`} />
+          {connected ? `即時${mode === "poll" ? "（輪詢）" : ""} · ${snap?.served_by ?? ""}` : "重新連線中…"}
+        <InfoTip title="即時更新：SSE 與輪詢" align="right">
+          <p><b style={{ display: "inline", fontSize: 12 }}>SSE（Server-Sent Events）：</b>瀏覽器開一條 HTTP 連線不關，api 每 2 秒主動推一份最新快照。單向推送就夠用，不需要 WebSocket；斷線時瀏覽器會自動重連。</p>
+          <p><b style={{ display: "inline", fontSize: 12 }}>輪詢：</b>有些 proxy（例如 Cloudflare quick tunnel）會把串流緩衝住。前端 5 秒沒收到資料，就改成每 2 秒呼叫一次 <code>/api/snapshot</code>，這時顯示「即時（輪詢）」。</p>
+          <p>後面的 api-a / api-b 是這份資料由哪個 api 實例送出；Caddy 把連線分給兩個實例，停掉其中一個，畫面會自動接到另一個。</p>
+        </InfoTip>
+        </span>
+      </header>
+      <main>
+        {site ? <SitePage site={site} /> : snap?.ready ? <Overview snap={snap} /> : <div className="empty">連線到 api…</div>}
+      </main>
+      <footer>
+        公開唯讀 demo · 資料全部來自模擬設備 · <a href={REPO}>原始碼</a>
+      </footer>
+    </>
+  );
+}

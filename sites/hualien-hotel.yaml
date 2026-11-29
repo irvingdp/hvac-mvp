@@ -1,0 +1,28 @@
+# 花蓮飯店（飯店模板）· topic sites/hualien-hotel/readings
+site: hualien-hotel
+name: 花蓮飯店
+template: hotel
+device_id_field: DEVICE_ID
+comm_loss_seconds: 60
+devices:
+- mac: 0012CF300055
+- mac: 0012CF300056
+- mac: 0012CF300057
+- mac: 0012CF300058
+points:
+  chw_supply_temp:
+    source: CHWST
+    unit: degC
+  power_kw:
+    source: KW
+    unit: kW
+  run_status:
+    source: RUN
+    unit: bool
+alarm_thresholds:
+- point: chw_supply_temp
+  high: 10.0
+  low: 4.0
+  deadband: 0.5
+  only_when_running: true
+  startup_grace_minutes: 10

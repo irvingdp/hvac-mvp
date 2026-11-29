@@ -1,0 +1,26 @@
+# 台北辦公大樓（辦公大樓模板）· topic sites/taipei-office/readings
+site: taipei-office
+name: 台北辦公大樓
+template: office
+device_id_field: devId
+comm_loss_seconds: 60
+devices:
+- mac: 0012CF300027
+- mac: 0012CF300028
+points:
+  chw_supply_temp:
+    source: chwSupplyF
+    unit: degF
+  power_kw:
+    source: powerW
+    unit: W
+  run_status:
+    source: status
+    unit: onoff
+alarm_thresholds:
+- point: chw_supply_temp
+  high: 10.5
+  low: 4.5
+  deadband: 0.4
+  only_when_running: true
+  startup_grace_minutes: 10

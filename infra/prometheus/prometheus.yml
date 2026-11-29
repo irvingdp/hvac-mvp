@@ -1,0 +1,38 @@
+# 每個 hvac-mvp 服務在 :9100 暴露 /metrics；api 在 :8000/metrics/
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: hvac-mvp
+    static_configs:
+      - targets: ['simulator:9100']
+        labels: {service: simulator}
+      - targets: ['mqtt-bridge:9100']
+        labels: {service: mqtt-bridge}
+      - targets: ['ingest-a:9100']
+        labels: {service: ingest-a}
+      - targets: ['ingest-b:9100']
+        labels: {service: ingest-b}
+      - targets: ['ingest-c:9100']
+        labels: {service: ingest-c}
+      - targets: ['shadow-a:9100']
+        labels: {service: shadow-a}
+      - targets: ['shadow-b:9100']
+        labels: {service: shadow-b}
+      - targets: ['scheduler:9100']
+        labels: {service: scheduler}
+  - job_name: api
+    metrics_path: /metrics/
+    static_configs:
+      - targets: ['api-a:8000']
+        labels: {service: api-a}
+      - targets: ['api-b:8000']
+        labels: {service: api-b}
+  - job_name: infra
+    static_configs:
+      - targets: ['localhost:9090']
+        labels: {service: prometheus}
+      - targets: ['caddy:9180']
+        labels: {service: caddy}
+      - targets: ['cloudflared:2000']
+        labels: {service: cloudflared}

@@ -1,0 +1,33 @@
+[project]
+name = "hvac-mvp"
+version = "0.1.0"
+description = "一份程式碼，服務所有案場：多案場空調設備資料平台 MVP"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.9",
+    "pyyaml>=6.0",
+    "paho-mqtt>=2.1",
+    "confluent-kafka>=2.6",
+    "psycopg[binary,pool]>=3.2",
+    "prometheus-client>=0.21",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "httpx>=0.27",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3"]
+
+[project.scripts]
+hvac-mvp = "hvac_mvp.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hvac_mvp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

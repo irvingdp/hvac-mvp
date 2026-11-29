@@ -1,0 +1,183 @@
+name: hvac-mvp
+
+x-app: &app
+  image: hvac-mvp:latest
+  restart: unless-stopped
+  volumes:
+    - ./sites:/app/sites:ro
+  environment: &app-env
+    KAFKA_BOOTSTRAP: kafka:9092
+    MQTT_HOST: mosquitto
+    DATABASE_URL: postgresql://hvac:${POSTGRES_PASSWORD:?請先執行 tools/init-env.sh 產生 .env}@timescaledb:5432/hvac
+  depends_on: &app-deps
+    migrate:
+      condition: service_completed_successfully
+    kafka:
+      condition: service_healthy
+    mosquitto:
+      condition: service_started
+
+services:
+  # ---- 官方 image ---------------------------------------------------------------
+  mosquitto:
+    image: eclipse-mosquitto:2.0.20
+    restart: unless-stopped
+    volumes:
+      - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+
+  kafka:
+    image: apache/kafka:3.9.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 3000
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_RETENTION_HOURS: 24
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  timescaledb:
+    image: timescale/timescaledb:2.17.2-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hvac
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?請先執行 tools/init-env.sh 產生 .env}
+      POSTGRES_DB: hvac
+      TIMESCALEDB_TELEMETRY: "off"
+    volumes:
+      - timescale-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hvac -d hvac"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # ---- 同一個 hvac-mvp image -----------------------------------------------------
+  migrate:
+    image: hvac-mvp:latest
+    build: .
+    command: migrate
+    volumes:
+      - ./sites:/app/sites:ro
+    environment:
+      DATABASE_URL: postgresql://hvac:${POSTGRES_PASSWORD:?請先執行 tools/init-env.sh 產生 .env}@timescaledb:5432/hvac
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+
+  simulator:
+    <<: *app
+    command: simulator
+    depends_on:
+      mosquitto:
+        condition: service_started
+
+  mqtt-bridge:
+    <<: *app
+    command: bridge
+    environment:
+      <<: *app-env
+      INSTANCE: mqtt-bridge
+
+  ingest-a: &ingest
+    <<: *app
+    command: ingest
+    environment:
+      <<: *app-env
+      INSTANCE: ingest-a
+  ingest-b:
+    <<: *ingest
+    environment:
+      <<: *app-env
+      INSTANCE: ingest-b
+  ingest-c:
+    <<: *ingest
+    environment:
+      <<: *app-env
+      INSTANCE: ingest-c
+
+  scheduler:
+    <<: *app
+    command: scheduler
+    environment:
+      <<: *app-env
+      INSTANCE: scheduler
+
+  shadow-a: &shadow
+    <<: *app
+    command: shadow
+    environment:
+      <<: *app-env
+      INSTANCE: shadow-a
+  shadow-b:
+    <<: *shadow
+    environment:
+      <<: *app-env
+      INSTANCE: shadow-b
+
+  api-a: &api
+    <<: *app
+    command: api
+    environment:
+      <<: *app-env
+      INSTANCE: api-a
+      PROM_URL: http://prometheus:9090
+  api-b:
+    <<: *api
+    environment:
+      <<: *app-env
+      INSTANCE: api-b
+      PROM_URL: http://prometheus:9090
+
+  # ---- 對外與觀測（官方 image）-------------------------------------------------------
+  caddy:
+    image: hvac-mvp-caddy:latest
+    build:
+      context: .
+      dockerfile: infra/caddy/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"   # 本機除錯用；對外只走 cloudflared
+    depends_on: [api-a, api-b]
+
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  # 預設是 quick tunnel（*.trycloudflare.com，網址在 log 裡，重啟會變）。
+  # 換固定網域：在 .env 設 CLOUDFLARED_COMMAND="tunnel --no-autoupdate --metrics 0.0.0.0:2000 run --token <token>"
+  cloudflared:
+    image: cloudflare/cloudflared:2024.12.2
+    restart: unless-stopped
+    command: ${CLOUDFLARED_COMMAND:-tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://caddy:80}
+    depends_on: [caddy]
+
+volumes:
+  mosquitto-data:
+  kafka-data:
+  timescale-data:
+  prometheus-data:

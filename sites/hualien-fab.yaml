@@ -1,0 +1,27 @@
+# 花蓮晶圓廠（晶圓廠模板）· topic sites/hualien-fab/readings
+site: hualien-fab
+name: 花蓮晶圓廠
+template: fab
+device_id_field: MAC
+comm_loss_seconds: 60
+devices:
+- mac: 0012CF300024
+- mac: 0012CF300025
+- mac: 0012CF300026
+points:
+  chw_supply_temp:
+    source: SupplyTemp
+    unit: degF
+  power_kw:
+    source: Power
+    unit: W
+  run_status:
+    source: Running
+    unit: bool
+alarm_thresholds:
+- point: chw_supply_temp
+  high: 9.0
+  low: 5.0
+  deadband: 0.3
+  only_when_running: true
+  startup_grace_minutes: 10

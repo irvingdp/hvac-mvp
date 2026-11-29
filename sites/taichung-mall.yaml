@@ -1,0 +1,28 @@
+# 台中購物中心（購物中心模板）· topic sites/taichung-mall/readings
+site: taichung-mall
+name: 台中購物中心
+template: mall
+device_id_field: gw_mac
+comm_loss_seconds: 60
+devices:
+- mac: 0012CF300005
+- mac: 0012CF300006
+- mac: 0012CF300007
+- mac: 0012CF300008
+points:
+  chw_supply_temp:
+    source: T_CHW_OUT
+    unit: degC_x10
+  power_kw:
+    source: P_TOTAL
+    unit: kW
+  run_status:
+    source: ST
+    unit: int01
+alarm_thresholds:
+- point: chw_supply_temp
+  high: 11.0
+  low: 4.0
+  deadband: 0.5
+  only_when_running: true
+  startup_grace_minutes: 10

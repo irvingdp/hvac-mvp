@@ -1,0 +1,28 @@
+# 彰化晶圓廠（晶圓廠模板）· topic sites/changhua-fab/readings
+site: changhua-fab
+name: 彰化晶圓廠
+template: fab
+device_id_field: MAC
+comm_loss_seconds: 60
+devices:
+- mac: 0012CF30004B
+- mac: 0012CF30004C
+- mac: 0012CF30004D
+- mac: 0012CF30004E
+points:
+  chw_supply_temp:
+    source: SupplyTemp
+    unit: degF
+  power_kw:
+    source: Power
+    unit: W
+  run_status:
+    source: Running
+    unit: bool
+alarm_thresholds:
+- point: chw_supply_temp
+  high: 9.0
+  low: 5.0
+  deadband: 0.3
+  only_when_running: true
+  startup_grace_minutes: 10
