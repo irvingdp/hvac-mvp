@@ -25,7 +25,6 @@ import paho.mqtt.client as mqtt
 from confluent_kafka import Consumer, ConsumerGroupTopicPartitions, TopicPartition
 from confluent_kafka.admin import AdminClient, OffsetSpec
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
 from prometheus_client import Counter, make_asgi_app
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
@@ -35,6 +34,7 @@ from . import common
 from .config import all_sites, site_yaml
 from .points import POINTS, UNIT_LABEL
 from .quality import CANDIDATE_DESCRIPTION
+from .sse import LimitedSSE, SharedCache, StreamLimiter
 
 log = common.setup("api")
 
@@ -47,8 +47,17 @@ GROUPS = ("ingest", "ingest-shadow")
 TAP_MESSAGES = Counter("hvac_api_tap_messages", "Raw payloads seen by the api tap")
 FAULT_REQUESTS = Counter("hvac_api_fault_requests", "Manual fault injection requests", ["result"])
 
-pool = ConnectionPool(common.DATABASE_URL, min_size=1, max_size=8, open=False,
+pool = ConnectionPool(common.DATABASE_URL, min_size=1, max_size=8, open=False, timeout=5,
                       kwargs={"autocommit": True, "row_factory": dict_row})
+# 背景收集器有自己的連線：公開請求用光 pool 時，總覽快照仍會更新
+collector_pool = ConnectionPool(common.DATABASE_URL, min_size=1, max_size=2, open=False,
+                                kwargs={"autocommit": True, "row_factory": dict_row})
+
+STREAM_INTERVAL_S = 2
+MAX_STREAMS = 200  # 每個 api 實例的 SSE 連線上限；超過回 503，前端會改用輪詢
+streams = StreamLimiter(MAX_STREAMS)
+# ttl 略短於推送間隔，避免每次都剛好拿到上一輪的資料；concurrency 低於 pool 上限，留連線給其他端點
+cache = SharedCache(ttl=1.5, concurrency=4)
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -100,7 +109,7 @@ class Live:
                 if msg.error():
                     continue
                 TAP_MESSAGES.inc()
-                site = (msg.key() or b"").decode()
+                site = (msg.key() or b"").decode("utf-8", errors="replace")
                 item = {"site": site, "partition": msg.partition(), "offset": msg.offset(),
                         "received_at": msg.timestamp()[1] / 1000,
                         "payload": msg.value().decode("utf-8", errors="replace")}
@@ -140,7 +149,7 @@ class Live:
             time.sleep(max(0.2, 2 - (time.monotonic() - started)))
 
     def _collect_db(self) -> dict:
-        with pool.connection() as conn:
+        with collector_pool.connection() as conn:
             meta = conn.execute("""
                 SELECT (SELECT value FROM platform_meta WHERE key = 'first_reading_at') AS first_reading_at,
                        pg_postmaster_start_time() AS pg_started,
@@ -231,7 +240,7 @@ class Live:
             out["throughput_1h"] = [[float(t), float(v)] for t, v in (r[0]["values"] if r else [])]
         except Exception as e:
             log.warning("prometheus slow query failed: %s", e)
-        with pool.connection() as conn:
+        with collector_pool.connection() as conn:
             out["shadow_samples"] = [
                 {**r, "ts": _iso(r["ts"])} for r in conn.execute(
                     "SELECT * FROM shadow_diffs ORDER BY ts DESC LIMIT 8").fetchall()]
@@ -293,7 +302,7 @@ class Live:
             return {}
         sites = all_sites()
         out = {}
-        with pool.connection() as conn:
+        with collector_pool.connection() as conn:
             for f in faults:
                 site = sites.get(f["site"])
                 if site is None:
@@ -317,7 +326,7 @@ class Live:
         return out
 
     def _fault_state(self) -> dict:
-        with pool.connection() as conn:
+        with collector_pool.connection() as conn:
             last = conn.execute(
                 "SELECT requested_at, duration_s FROM fault_requests ORDER BY id DESC LIMIT 1").fetchone()
         available_at = 0.0
@@ -341,11 +350,13 @@ mqtt_client: mqtt.Client | None = None
 async def lifespan(app: FastAPI):
     global mqtt_client
     pool.open(wait=True, timeout=60)
+    collector_pool.open(wait=True, timeout=60)
     mqtt_client = live.start_mqtt()
     threading.Thread(target=live.run_tap, daemon=True).start()
     threading.Thread(target=live.run_collector, daemon=True).start()
     yield
     pool.close()
+    collector_pool.close()
 
 
 app = FastAPI(title="hvac-mvp api", lifespan=lifespan)
@@ -353,31 +364,39 @@ app.mount("/metrics", make_asgi_app())
 
 
 # ---- REST ---------------------------------------------------------------------------
+# async：不進 threadpool。查詢端點塞滿 thread 時，Caddy 的健康檢查仍有回應
 @app.get("/api/health")
-def health():
+async def health():
     return {"ok": True, "instance": common.INSTANCE}
 
 
 @app.get("/api/snapshot")
-def snapshot():
+async def snapshot():
     return live.snapshot
 
 
-async def _sse(producer, interval: float):
+async def _sse(key: str, loader):
     while True:
-        data = await asyncio.to_thread(producer)
-        yield f"data: {json.dumps(data, default=str)}\n\n"
-        await asyncio.sleep(interval)
+        try:
+            _, text = await cache.get(key, loader)
+            yield f"data: {text}\n\n"
+        except Exception as e:
+            log.warning("stream %s load failed: %s", key, e)
+            yield ": unavailable\n\n"  # SSE 註解：保持連線，下一輪再試
+        await asyncio.sleep(STREAM_INTERVAL_S)
 
 
-def _sse_response(gen) -> StreamingResponse:
-    return StreamingResponse(gen, media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+def _encoded(producer):
+    """同一份資料只序列化一次，所有連線共用。"""
+    def load() -> tuple[dict, str]:
+        data = producer()
+        return data, json.dumps(data, default=str)
+    return load
 
 
 @app.get("/api/stream")
 async def stream():
-    return _sse_response(_sse(lambda: live.snapshot, 2))
+    return LimitedSSE(_sse("snapshot", _encoded(lambda: live.snapshot)), streams)
 
 
 @app.get("/api/sites")
@@ -434,21 +453,22 @@ def _site_live(site: str) -> dict:
 
 
 @app.get("/api/sites/{site}/live")
-def site_live(site: str):
+async def site_live(site: str):
     _site_or_404(site)
-    return _site_live(site)
+    data, _ = await cache.get(f"site:{site}", _encoded(lambda: _site_live(site)))
+    return data
 
 
 @app.get("/api/sites/{site}/stream")
 async def site_stream(site: str):
     _site_or_404(site)
-    return _sse_response(_sse(lambda: _site_live(site), 2))
+    return LimitedSSE(_sse(f"site:{site}", _encoded(lambda: _site_live(site))), streams)
 
 
 QUALITY_REASONS = {
     "suspect": {"spike", "stuck"},
     "rejected": {"bad_json", "missing_device_id", "unknown_device", "bad_timestamp", "future_timestamp",
-                 "missing_value", "bad_value", "out_of_range"},
+                 "missing_value", "bad_value", "out_of_range", "unknown_site", "parse_error"},
 }
 
 

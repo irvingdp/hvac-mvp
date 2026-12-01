@@ -46,7 +46,10 @@ def _parse_ts(raw: object) -> datetime:
     ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     if ts.tzinfo is None:
         raise ValueError("ts 沒有時區")
-    return ts.astimezone(timezone.utc)
+    try:
+        return ts.astimezone(timezone.utc)
+    except OverflowError as e:  # 例如 0001-01-01T00:00:00+14:00，換成 UTC 就超出範圍
+        raise ValueError("ts 超出範圍") from e
 
 
 def parse(site: SiteConfig, raw: bytes | str, now: datetime) -> ParseResult:
@@ -55,7 +58,7 @@ def parse(site: SiteConfig, raw: bytes | str, now: datetime) -> ParseResult:
         doc = json.loads(raw)
         if not isinstance(doc, dict):
             raise ValueError
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError：巢狀過深
         result.rejections.append(Rejection("bad_json"))
         return result
 

@@ -186,7 +186,7 @@ def main() -> None:
                 log.warning("kafka error: %s", msg.error())
                 continue
             MESSAGES.inc()
-            site = (msg.key() or b"").decode()
+            site = (msg.key() or b"").decode("utf-8", errors="replace")
             site_partition[site] = msg.partition()
             headers = dict(msg.headers() or [])
             received_ms = int(headers.get("received_at", b"0") or 0) or msg.timestamp()[1]

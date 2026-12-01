@@ -51,7 +51,7 @@ def main() -> None:
             if msg.error():
                 continue
             MESSAGES.inc()
-            site = (msg.key() or b"").decode()
+            site = (msg.key() or b"").decode("utf-8", errors="replace")
             received_at = datetime.fromtimestamp(msg.timestamp()[1] / 1000, timezone.utc)
             a = prod.process(site, msg.value(), received_at).readings
             b = candidate.process(site, msg.value(), received_at).readings

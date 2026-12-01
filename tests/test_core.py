@@ -62,6 +62,9 @@ def test_fahrenheit_sent_as_celsius_is_out_of_range():
     (b"not json", "bad_json"),
     (payload(ts="2026-11-28T02:00:00Z", values={}), "missing_device_id"),
     (payload(ts="2026-11-28T02:00:00Z", DEVICE_ID="FFFFFFFFFFFF", values={}), "unknown_device"),
+    (b"[" * 200_000, "bad_json"),
+    (payload(ts="0001-01-01T00:00:00+14:00", DEVICE_ID="0012CF111111", values={}), "bad_timestamp"),
+    (payload(ts="9999-12-31T23:59:59-14:00", DEVICE_ID="0012CF111111", values={}), "bad_timestamp"),
 ])
 def test_payload_level_rejections(raw, reason):
     r = parse(HOTEL, raw, NOW)
