@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from .alarms import AlarmEvent, ThresholdEvaluator
 from .config import SiteConfig
-from .normalize import parse
+from .normalize import ParseResult, Rejection, parse
 from .quality import GOOD, PRODUCTION_RULES, QualityRules, QualityTracker
+
+log = logging.getLogger(__name__)
+
+
+def _db_text(s: str) -> str:
+    """PostgreSQL 的 text 不收 NUL 與落單的 surrogate；換成 U+FFFD，免得一則上報讓整批寫不進去。"""
+    return s.replace("\x00", "\ufffd").encode("utf-8", "surrogatepass").decode("utf-8", "replace")
 
 
 @dataclass(frozen=True)
@@ -75,14 +83,20 @@ class Pipeline:
 
     def process(self, site_id: str, raw: bytes, received_at: datetime) -> Outcome:
         out = Outcome()
-        payload_text = raw.decode("utf-8", errors="replace")
+        payload_text = _db_text(raw.decode("utf-8", errors="replace"))
         site = self.sites.get(site_id)
         if site is None:
-            out.rejected.append(RejectedRow(received_at, site_id, None, None, "unknown_site", "", payload_text))
+            out.rejected.append(RejectedRow(received_at, _db_text(site_id), None, None, "unknown_site", "", payload_text))
             return out
-        result = parse(site, raw, received_at)
+        try:
+            result = parse(site, raw, received_at)
+        except Exception as e:
+            # 最後防線：沒預料到的壞資料也只拒收這一則，否則 offset 不前進、ingest 會重啟後再崩潰。
+            # 只包 parse：state() 會讀 DB，DB 斷線不能被當成壞資料。
+            log.exception("parse failed for site %s", site_id)
+            result = ParseResult(rejections=[Rejection("parse_error", detail=type(e).__name__)])
         for r in result.rejections:
-            out.rejected.append(RejectedRow(received_at, site_id, result.mac, r.point, r.reason, r.detail, payload_text))
+            out.rejected.append(RejectedRow(received_at, site_id, result.mac, r.point, r.reason, _db_text(r.detail), payload_text))
         if result.mac is None or result.ts is None:
             return out
         out.seen_mac = result.mac

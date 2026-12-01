@@ -39,7 +39,10 @@ def to_canonical(raw: object, unit: str) -> float:
         raise ConversionError(f"{raw!r} 不是合法的 {unit}")
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise ConversionError(f"{raw!r} 不是數值")
-    x = float(raw)
+    try:
+        x = float(raw)
+    except OverflowError as e:
+        raise ConversionError("數值過大") from e
     match unit:
         case "degC" | "kW":
             return x

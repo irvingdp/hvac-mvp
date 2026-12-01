@@ -61,8 +61,11 @@ export function useStream<T>(url: string | null, pollUrl?: string): { data: T | 
     let poll: ReturnType<typeof setInterval> | undefined;
     let closed = false;
     let gotEvent = false;
+    let failures = 0; // 連續被關閉的次數；例如 api 的 SSE 額度用完（503）
 
     const startPolling = () => {
+      if (poll) return;
+      clearTimeout(retry);
       es?.close();
       setMode("poll");
       const load = () =>
@@ -78,6 +81,7 @@ export function useStream<T>(url: string | null, pollUrl?: string): { data: T | 
       es.onopen = () => setConnected(true);
       es.onmessage = (e) => {
         gotEvent = true;
+        failures = 0;
         setConnected(true);
         setData(JSON.parse(e.data));
       };
@@ -85,7 +89,10 @@ export function useStream<T>(url: string | null, pollUrl?: string): { data: T | 
         setConnected(false);
         // EventSource 看不到狀態碼：探測一次，確認是不是 Cloudflare 要求重新驗證
         apiFetch("/api/health", { cache: "no-store" }).catch(() => {});
-        if (es?.readyState === EventSource.CLOSED && !closed && !poll) retry = setTimeout(open, 2000);
+        if (es?.readyState === EventSource.CLOSED && !closed && !poll) {
+          if (pollUrl && ++failures >= 3) startPolling();
+          else retry = setTimeout(open, 2000);
+        }
       };
     };
     open();
@@ -198,6 +205,7 @@ export const REASON_LABEL: Record<string, string> = {
   bad_timestamp: "時間戳格式錯誤",
   bad_value: "數值格式錯誤",
   unknown_site: "未知案場",
+  parse_error: "解析失敗",
   device_stopped: "設備停機",
   back_in_range: "回到 deadband 內",
   reporting_again: "恢復上報",
